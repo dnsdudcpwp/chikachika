@@ -75,6 +75,9 @@ const LEVELS=[
   {colors:['red','orange','yellow','green','blue','purple','black'],goal:14,maxAlive:3,bossPhases:4},
 ];
 const GERM_HP=700, BOSS_HP=1100, BOSS_RAINBOW_HP=1400, SPAWN_SEC=5;
+const GERM_SPEED=280; // 2026-12-14  by Park,  터치 플레이 시 느리다는 피드백으로 세균 비행 속도 상향 (기존 150)
+// 2026-12-14  by Park,  보스 공격 설정 (A: 꼬마 세균 소환 + 약한 C: 색 바뀔 때 돌진)
+const BOSS_SUMMON_SEC=4.5, MINION_HP=500, MINION_R=40, CHARGE_SEC=1.0, CHARGE_DIRT=0.12;
 function rainbowFill(x0,y0,x1,y1){const g=ctx.createLinearGradient(x0,y0,x1,y1);RAINBOW.forEach((c,i)=>g.addColorStop(i/(RAINBOW.length-1),c));return g;}
 function pasteFill(key,r){return key==='rainbow'?rainbowFill(-r,-r,r,r):PASTES[key].c;}
 
@@ -411,6 +414,8 @@ function startPlay(lv){
   game={level:lv,defeated:0,spawned:0,germs:[],spawnT:0,boss:null,rainbow:false,selected:L.colors[0],
     hint:null,hintT:0,noMatchT:0,wrongAcc:0,phase:'germs',phaseT:0,t:0,teeth:buildTeeth(),
     banner:{text:`${lv+1}단계 시작!`,sub:'세균과 같은 색 치약으로 문질러요',t:0,dur:2.6}};
+  // 2026-12-14  by Park,  테스트용: 주소 끝에 #boss 를 붙이면 바로 보스전부터 시작
+  if(location.hash==='#boss'){game.spawned=game.defeated=L.goal;}
 }
 function spawnGerm(){
   const L=LEVELS[game.level];
@@ -431,17 +436,22 @@ function spawnBoss(){
   const L=LEVELS[game.level];const seq=[];let prev=null;
   for(let i=0;i<L.bossPhases;i++){let c;do{c=pick(L.colors);}while(c===prev);seq.push(c);prev=c;}
   seq.push('rainbow');
-  game.boss={x:MX,y:-240,r:150,seq,idx:0,hp:BOSS_HP,max:BOSS_HP,hurtT:0,wrongT:0,flashT:0,dead:false,deadT:0};
+  game.boss={x:MX,y:-240,r:150,seq,idx:0,hp:BOSS_HP,max:BOSS_HP,hurtT:0,wrongT:0,flashT:0,dead:false,deadT:0,
+    summonCD:2.5,spitT:0,chargeT:0,chargeRow:true,impacted:false}; // 2026-12-14  by Park,  소환/돌진 상태값 추가
   game.banner={text:'대왕 충치세균이 나타났어요!',sub:'색이 바뀌면 치약도 바꿔요',t:0,dur:2.6};
   sfx.boss();
 }
 function bossNextPhase(){
   const b=game.boss;b.idx++;addStars(b.x,b.y,18,400);addFoam(b.x,b.y,14,'#ffffff');
   if(b.idx>=b.seq.length){
+    // 2026-12-14  by Park,  보스가 쓰러지면 남은 꼬마 세균도 함께 사라짐
+    for(const g of game.germs)if(!g.dead){g.dead=true;g.deadT=0.45;addStars(g.x,g.y,6);addFoam(g.x,g.y,6,PASTES[g.color].c);}
     b.dead=true;b.deadT=1.6;sfx.fanfare();addRing(b.x,b.y,b.r,'#FFD23F');addStars(b.x,b.y,30,500);addText(b.x,b.y-60,'뿅뿅뿅!','#FF6FA5',72);
     game.phase='clear';game.phaseT=0;return;
   }
   const c=b.seq[b.idx];b.max=b.hp=(c==='rainbow'?BOSS_RAINBOW_HP:BOSS_HP);b.flashT=0.5;sfx.phase();
+  // 2026-12-14  by Park,  색이 바뀔 때마다 한 번 "쿵!" 돌진 (위/아래 이 줄 번갈아)
+  b.chargeT=CHARGE_SEC+0.4;b.impacted=false;b.chargeRow=!b.chargeRow;
   if(c==='rainbow'){game.rainbow=true;game.hint='rainbow';game.hintT=6;game.banner={text:'무지개 치약이 나왔어요!',sub:'무지개 치약으로 닦아요',t:0,dur:3};}
   else game.banner={text:'세균 색이 바뀌었어요!',t:0,dur:1.6};
 }
@@ -525,17 +535,18 @@ function onRub(x,y,dx,dy){
   if(d>2){pointer.lastDx=dx;pointer.lastDy=dy;}
   if(scene!=='play'||!game||x>1095)return;
   const sel=game.selected,power=d+bonus;
+  // 2026-12-14  by Park,  꼬마 세균이 보스 위에 겹칠 수 있으므로 세균 판정을 보스보다 먼저
+  for(const g of game.germs){
+    if(g.dead||dist(x,y,g.x,g.y)>g.r*1.35)continue;
+    if(sel===g.color){g.hp-=power;g.hurtT=0.15;foamAt(x,y,sel);if(g.hp<=0)killGerm(g);}
+    else wrongRub(d,g.color,g);
+    return;
+  }
   const b=game.boss;
   if(b&&!b.dead&&game.phase==='boss'&&dist(x,y,b.x,b.y)<b.r){
     const col=b.seq[b.idx];
     if(sel===col){b.hp-=power;b.hurtT=0.15;foamAt(x,y,sel);if(b.hp<=0)bossNextPhase();}
     else wrongRub(d,col,b);
-    return;
-  }
-  for(const g of game.germs){
-    if(g.dead||dist(x,y,g.x,g.y)>g.r*1.35)continue;
-    if(sel===g.color){g.hp-=power;g.hurtT=0.15;foamAt(x,y,sel);if(g.hp<=0)killGerm(g);}
-    else wrongRub(d,g.color,g);
     return;
   }
   // 세균이 없는 이는 아무 치약으로나 닦아서 다시 하얗게
@@ -580,7 +591,7 @@ function updatePlay(dt){
     game.spawnT+=dt;
     const alive=game.germs.filter(g=>!g.dead).length;
     const maxA=game.defeated<3?1:L.maxAlive;   // 처음엔 한 마리씩
-    if(game.spawned<L.goal&&alive<maxA&&(game.spawnT>=SPAWN_SEC||(alive===0&&game.spawnT>=1.2))){spawnGerm();game.spawnT=0;}
+    if(game.spawned<L.goal&&alive<maxA&&(game.spawnT>=SPAWN_SEC||(alive===0&&game.spawnT>=0.8))){spawnGerm();game.spawnT=0;} // 2026-12-14  by Park,  빈 화면 대기 1.2초 → 0.8초
     if(game.defeated>=L.goal&&game.germs.length===0){game.phase='bossIntro';game.phaseT=0;spawnBoss();}
     if(alive>0&&!game.germs.some(g=>!g.dead&&g.color===game.selected)){
       game.noMatchT+=dt;
@@ -595,7 +606,7 @@ function updatePlay(dt){
     if(g.lungeT>0)g.lungeT-=dt;
     if(g.state==='fly'){
       if(g.hurtT>0)continue;
-      const dx=g.tx-g.x,dy=g.ty-g.y,d=Math.hypot(dx,dy),sp=150*dt;
+      const dx=g.tx-g.x,dy=g.ty-g.y,d=Math.hypot(dx,dy),sp=GERM_SPEED*dt; // 2026-12-14  by Park,  비행 속도 150 → GERM_SPEED(280)
       if(d<=sp){g.x=g.tx;g.y=g.ty;g.state='attack';g.biteCD=0.3;}else{g.x+=dx/d*sp;g.y+=dy/d*sp;}
     }else{
       // 2026-12-14  by Park,  붙어 있는 동안: 1.2초마다 "앙!" 깨물기(돌진+이 흔들림+파편), 계속 산성 침 방울
@@ -623,7 +634,36 @@ function updatePlay(dt){
       b.y=-240+(MY+240)*e;
       if(game.phaseT>1.5)game.phase='boss';
     }else if(game.phase==='boss'){
-      if(b.hurtT<=0){b.x=MX+Math.sin(game.t*0.7)*90;b.y=MY-10+Math.sin(game.t*1.1)*35;}
+      if(b.spitT>0)b.spitT-=dt;
+      if(b.chargeT>0){
+        // 2026-12-14  by Park,  돌진: 0.4초 부르르 떨며 준비 → 이 줄로 쿵! → 제자리
+        b.chargeT-=dt;
+        const bx=MX+Math.sin(game.t*0.7)*90,by=MY-10;
+        if(b.chargeT>CHARGE_SEC){b.x=bx+Math.sin(T*60)*6;b.y=by;}
+        else{
+          const k=1-b.chargeT/CHARGE_SEC,targetY=b.chargeRow?MY-150:MY+150;
+          b.x=bx;b.y=by+(targetY-by)*Math.sin(k*Math.PI);
+          if(k>=0.5&&!b.impacted){
+            b.impacted=true;game.shakeT=0.4;sfx.boss();
+            addText(b.x,b.chargeRow?MY-240:MY+250,'쿵!','#7A2E4D',64);
+            for(const t of game.teeth)if(t.top===b.chargeRow&&Math.abs(t.x-b.x)<260){
+              t.dirt=Math.min(1,t.dirt+CHARGE_DIRT);t.shakeT=0.5;addChips(t.x,t.y,3);}
+          }
+        }
+      }else if(b.hurtT<=0){b.x=MX+Math.sin(game.t*0.7)*90;b.y=MY-10+Math.sin(game.t*1.1)*35;}
+      // 2026-12-14  by Park,  꼬마 세균 소환 ("에잇!" 하며 뱉어냄), 동시에 1단계 1마리 / 이후 2마리까지
+      b.summonCD-=dt;
+      const minions=game.germs.filter(g=>!g.dead).length,maxMin=game.level===0?1:2;
+      if(b.summonCD<=0&&b.chargeT<=0){
+        b.summonCD=BOSS_SUMMON_SEC;
+        if(minions<maxMin){
+          const free=game.teeth.filter(t=>!game.germs.some(g=>!g.dead&&g.tooth===t));
+          const tooth=pick(free.length?free:game.teeth);
+          game.germs.push({x:b.x,y:b.y+b.r*0.3,r:MINION_R,color:pick(L.colors),hp:MINION_HP,max:MINION_HP,tooth,state:'fly',seed:rand(0,10),
+            hurtT:0,wrongT:0,dead:false,deadT:0,tx:tooth.x,ty:tooth.y+(tooth.top?1:-1)*(tooth.h*0.5+22)});
+          b.spitT=0.4;sfx.chomp();addText(b.x,b.y-b.r-40,'에잇!','#7A2E4D',44);addFoam(b.x,b.y+b.r*0.3,4,'#7BD35A');
+        }
+      }
       if(game.selected!==b.seq[b.idx]){game.noMatchT+=dt;if(game.noMatchT>5&&!game.hint){game.hint=b.seq[b.idx];game.hintT=3;game.noMatchT=0;}}else game.noMatchT=0;
     }
     b.r=150*(0.75+0.25*clamp(b.hp/b.max,0,1));
@@ -706,7 +746,11 @@ function drawBanner(){
   ctx.restore();ctx.globalAlpha=1;
 }
 function drawPlay(){
+  // 2026-12-14  by Park,  보스 돌진 시 화면 흔들림
+  ctx.save();
+  if(game.shakeT>0){game.shakeT-=1/60;ctx.translate(Math.sin(T*55)*8,Math.cos(T*47)*6);}
   drawMouth();
+  drawBossLayer(); // 2026-12-14  by Park,  보스를 먼저 그려서 소환된 꼬마 세균이 보스 위에 보이도록
   for(const g of game.germs){
     const bob=g.state==='fly'?Math.sin(T*4+g.seed)*6:0,shake=g.hurtT>0?Math.sin(T*70)*4:0;
     const lv=[pointer.x-g.x,pointer.y-g.y],ll=Math.hypot(lv[0],lv[1])||1;
@@ -719,18 +763,20 @@ function drawPlay(){
     drawGerm(g.x+shake,g.y+bob+lunge,r,g.color,{seed:g.seed,hurt:g.hurtT>0,wrong:g.wrongT>0&&g.hurtT<=0,bite:g.state==='attack'&&g.hurtT<=0,
       look:[lv[0]/ll,lv[1]/ll],foam:1-g.hp/g.max});
   }
-  const b=game.boss;
-  if(b){
-    const key=b.seq[Math.min(b.idx,b.seq.length-1)];
-    if(b.dead){const k=1-clamp(b.deadT/1.6,0,1);ctx.save();ctx.globalAlpha=clamp(1-k,0,1);drawGerm(b.x,b.y,b.r*(1+k),key,{boss:true,hurt:true,foam:1,seed:3});ctx.restore();}
-    else{
-      const shake=b.hurtT>0?Math.sin(T*70)*5:0,lv=[pointer.x-b.x,pointer.y-b.y],ll=Math.hypot(lv[0],lv[1])||1;
-      drawGerm(b.x+shake,b.y,b.r,key,{boss:true,seed:3,hurt:b.hurtT>0,wrong:b.wrongT>0&&b.hurtT<=0,look:[lv[0]/ll,lv[1]/ll],foam:1-b.hp/b.max});
-      if(b.flashT>0){circle(b.x,b.y,b.r*1.2,`rgba(255,255,255,${b.flashT*1.6})`);}
-    }
-  }
   drawParts();
+  ctx.restore(); // 2026-12-14  by Park,  흔들림 해제 (선반/HUD는 고정)
   drawTray();drawHUD();drawBanner();
+}
+// 2026-12-14  by Park,  보스 그리기 분리 + 소환 시 입 벌림/부풀기 표현
+function drawBossLayer(){
+  const b=game.boss;if(!b)return;
+  const key=b.seq[Math.min(b.idx,b.seq.length-1)];
+  if(b.dead){const k=1-clamp(b.deadT/1.6,0,1);ctx.save();ctx.globalAlpha=clamp(1-k,0,1);drawGerm(b.x,b.y,b.r*(1+k),key,{boss:true,hurt:true,foam:1,seed:3});ctx.restore();return;}
+  const shake=b.hurtT>0?Math.sin(T*70)*5:0,lv=[pointer.x-b.x,pointer.y-b.y],ll=Math.hypot(lv[0],lv[1])||1;
+  const puff=b.spitT>0?1+0.12*Math.sin((b.spitT/0.4)*Math.PI):1;
+  drawGerm(b.x+shake,b.y,b.r*puff,key,{boss:true,seed:3,hurt:b.hurtT>0,wrong:(b.wrongT>0||b.spitT>0)&&b.hurtT<=0,look:[lv[0]/ll,lv[1]/ll],foam:1-b.hp/b.max});
+  if(b.flashT>0){circle(b.x,b.y,b.r*1.2,`rgba(255,255,255,${b.flashT*1.6})`);}
+  if(b.chargeT>CHARGE_SEC)text('!',b.x+b.r*0.9,b.y-b.r*0.9,70,'#FF3B50',{stroke:'#fff'});
 }
 function drawEnding(){
   bg('#FFF4D6','#FFD6E8');
